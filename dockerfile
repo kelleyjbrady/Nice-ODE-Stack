@@ -79,12 +79,28 @@ RUN apt-get update && \
         # Pandoc and zlib for knitr, rmarkdown, haven, StanHeaders
         pandoc \
         zlib1g-dev \
+        # Netlib reference BLAS/LAPACK (deterministic default; OpenBLAS remains available via R_BLAS_BACKEND=openblas)
+        libblas3 \
+        liblapack3 \
     # Install exact R version from Posit precompiled .deb (immune to CRAN apt repo drift)
     && curl -fsSL -o /tmp/r-${R_VERSION}.deb "https://cdn.posit.co/r/ubuntu-2204/pkgs/r-${R_VERSION}_1_amd64.deb" && \
     apt-get install -y --no-install-recommends /tmp/r-${R_VERSION}.deb && \
     ln -sf /opt/R/${R_VERSION}/bin/R /usr/local/bin/R && \
     ln -sf /opt/R/${R_VERSION}/bin/Rscript /usr/local/bin/Rscript && \
     rm -f /tmp/r-${R_VERSION}.deb && \
+    # Register Posit libR.so with the dynamic linker so rpy2/embedded R does not require LD_LIBRARY_PATH
+    echo "/opt/R/${R_VERSION}/lib/R/lib" > /etc/ld.so.conf.d/r.conf && \
+    # Default BLAS/LAPACK to Netlib for cross-CPU reproducibility, and expose runtime backend switching via R_BLAS_BACKEND
+    update-alternatives --set libblas.so.3-x86_64-linux-gnu /usr/lib/x86_64-linux-gnu/blas/libblas.so.3 && \
+    update-alternatives --set liblapack.so.3-x86_64-linux-gnu /usr/lib/x86_64-linux-gnu/lapack/liblapack.so.3 && \
+    mkdir -p /opt/blas/netlib /opt/blas/openblas && \
+    ln -sf /usr/lib/x86_64-linux-gnu/blas/libblas.so.3 /opt/blas/netlib/libblas.so.3 && \
+    ln -sf /usr/lib/x86_64-linux-gnu/lapack/liblapack.so.3 /opt/blas/netlib/liblapack.so.3 && \
+    ln -sf /usr/lib/x86_64-linux-gnu/openblas-pthread/libblas.so.3 /opt/blas/openblas/libblas.so.3 && \
+    ln -sf /usr/lib/x86_64-linux-gnu/openblas-pthread/liblapack.so.3 /opt/blas/openblas/liblapack.so.3 && \
+    sed -i 's|: \${R_LD_LIBRARY_PATH=\${R_HOME}/lib:/usr/local/lib:/usr/lib/x86_64-linux-gnu}|: ${R_LD_LIBRARY_PATH=/opt/blas/${R_BLAS_BACKEND:-netlib}:${R_HOME}/lib:/usr/local/lib:/usr/lib/x86_64-linux-gnu}|' /opt/R/${R_VERSION}/lib/R/etc/ldpaths && \
+    grep -q '/opt/blas/' /opt/R/${R_VERSION}/lib/R/etc/ldpaths && \
+    ldconfig && \
     # Clean up apt caches to reduce image size
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
